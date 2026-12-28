@@ -904,6 +904,13 @@
             yellowButton(b, 12, H2 - 44, 112, 28, 'Kilépés', 15, function () {
                 hf.net.call('exit');
             });
+            // (az ablak nyitása a játék eseménykezelőjét levette: a hibák itt is látsszanak)
+            hf.net.handler = function (ev) {
+                if (ev.type == 'error' || ev.type == 'closed') {
+                    ui.notice(ev.msg, ev.type == 'error' ? 7000 : 0);
+                }
+            };
+            hf.net.call('finished');        // ha a többiek új játékot kezdenek, ez a gép is átlép
         } else {
             yellowButton(b, X + 30, H2 - 64, RW - 60, 42, 'Új játék', 19, function () {
                 getURL(hf.mode == 'robots' ? '?gamemode=1' : '?gamemode=0', '_self');

@@ -220,6 +220,7 @@ func cleanLine(s string, max int) (string, bool) {
 	if !utf8.ValidString(s) {
 		return "", false
 	}
+	s = strings.Map(dropInvisible, s)
 	s = strings.Join(strings.FieldsFunc(s, unicode.IsSpace), " ")
 	for _, r := range s {
 		if unicode.IsControl(r) {
@@ -228,6 +229,16 @@ func cleanLine(s string, max int) (string, bool) {
 	}
 	n := utf8.RuneCountInString(s)
 	return s, n >= 1 && n <= max
+}
+
+// dropInvisible: a láthatatlan (nulla szélességű, írásirányt váltó, üresnek látszó) karakterek kimaradnak:
+// ezekkel üresnek látszó vagy egy másikkal azonosnak látszó nevet lehetne választani, és a szűrőt kikerülni.
+func dropInvisible(r rune) rune {
+	switch {
+	case unicode.Is(unicode.Cf, r), r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800:
+		return -1
+	}
+	return r
 }
 
 // chatEvent: egy csevegőüzenet az eseményfolyamon (old: a csatlakozáskor küldött korábbi üzenet).

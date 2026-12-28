@@ -896,3 +896,76 @@ func TestPresenceLost(t *testing.T) {
 		t.Fatalf("rejoin: %v", m)
 	}
 }
+
+// Aki még a régi játék eredményablakát nézi (vagy lemaradt benne), az új játékot nem állíthatja le, és
+// a régi lépései sem kerülnek át.
+func TestOldGameRequests(t *testing.T) {
+	s := newServer(t.TempDir(), "")
+	ts := httptest.NewServer(s.routes())
+	defer func() { ts.CloseClientConnections(); ts.Close() }()
+	_, a := post(t, ts.URL, "/api/create", map[string]string{"name": "Anna"})
+	code, tokA := a["code"].(string), a["token"].(string)
+	_, b := post(t, ts.URL, "/api/join", map[string]string{"code": code, "name": "Béla"})
+	tokB := b["token"].(string)
+	next(t, events(t, ts.URL, code, tokA), "state")
+	next(t, events(t, ts.URL, code, tokB), "state")
+	call := func(path, tok string, game int) {
+		t.Helper()
+		if st, m := post(t, ts.URL, path, map[string]any{"code": code, "token": tok, "game": game, "k": 5, "d": map[string]int{"v": 1}}); st != 200 {
+			t.Fatalf("%s: %d %v", path, st, m)
+		}
+	}
+	state := func() (bool, int, int) {
+		l := s.lobby(code)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.started, l.game, len(l.decs)
+	}
+	call("/api/start", tokA, 0)
+	call("/api/again", tokA, 1)
+	call("/api/start", tokA, 0)
+	call("/api/again", tokB, 1)
+	call("/api/send", tokB, 1)
+	if started, game, decs := state(); !started || game != 2 || decs != 0 {
+		t.Fatalf("a régi játék kérései után: started=%v game=%d decs=%d", started, game, decs)
+	}
+	call("/api/send", tokB, 2)
+	if _, _, decs := state(); decs != 1 {
+		t.Fatalf("az új játék lépése: decs=%d", decs)
+	}
+	call("/api/again", tokB, 2)
+	if started, _, _ := state(); started {
+		t.Fatal("az új játék vége után a szoba még játékban van")
+	}
+}
+
+func TestInnocentText(t *testing.T) {
+	for _, s := range []string{"basszgitár", "Basszgitáros", "jó volt.de nem nyertem", "igen.se nem", "megvan.be is irtam", "fiu.es lany", "nem tudom.pl. ez",
+		"kolbász", "gombász", "szabász", "szabasz", "a szár", "3 fős csapat", "kontrabasszus", "bombasztikus", "puffasztott rizs",
+		"Rábaszentmihály", "Csabaszabadi", "Szebasztián", "zsibbaszt", "fagott", "faszesz", "faszén", "hárfaszóló", "szobaszám",
+		"kishitű", "tejesköcsög", "kurvatúra", "Scunthorpe", "shiitake", "baszkok", "baszkul", "Regéci", "nyápicság", "baszkbarát"} {
+		if hasProfanity(s) || hasLink(s) {
+			t.Errorf("%q fennakadt (trágár: %v, link: %v)", s, hasProfanity(s), hasLink(s))
+		}
+	}
+	for _, s := range []string{"valami.de/x", "valami.be:8080", "https://valami.de"} {
+		if !hasLink(s) {
+			t.Errorf("%q nem számít linknek", s)
+		}
+	}
+}
+
+func TestProfanityForms(t *testing.T) {
+	for _, s := range []string{"bazd", "baszd", "baszki", "megbasszák", "lófasz", "faszom", "szart", "kurwa", "kurvák", "kúrva",
+		"\u043aurv\u0430", "ｋｕｒｖａ", "f4$z", "segggfej", "bullshit"} {
+		if !hasProfanity(s) {
+			t.Errorf("%q átment", s)
+		}
+	}
+	if name, ok := cleanName("\u200b\u3164"); ok {
+		t.Errorf("üresnek látszó név: %q", name)
+	}
+	if name, _ := cleanName("An\u200bna\u202e"); name != "Anna" {
+		t.Errorf("láthatatlan karakterek a névben: %q", name)
+	}
+}
