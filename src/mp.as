@@ -333,12 +333,21 @@
     var seqStart = CSqControl.prototype.Start;
     var pending = false;
     var driving = false;
+    // A kijelölések nyilainak saját animációsora van (gmap.SELECTION1-3.lsqc). Azt is üríteni kell:
+    // különben a kihagyott támadások nyilai összegyűlnek, és a felzárkózás utáni első támadásnál
+    // egymás után mind lejátszódnak (körönként 2-3 mp), miközben mindenki erre a gépre vár.
+    var clearAnims = function () {
+        gsqc.Clear();
+        for (var p = 1; p <= 3; p++) {
+            gmap['SELECTION' + p].lsqc.Clear();
+        }
+    };
     gsqc.Start = function () {
         if (!M.catchingUp) {
             seqStart.apply(gsqc, arguments);
             return;
         }
-        gsqc.Clear();
+        clearAnims();
         pending = true;
         M.drive();
     };
@@ -377,10 +386,15 @@
         }
         M.catchingUp = true;
         if (gsqc.running) {
-            gsqc.Clear();
+            clearAnims();
             pending = true;
         }
         M.tick();
+        // ha nincs mit behozni (bevitelre vagy a többiekre várunk), a felzárkózás itt véget ér: különben
+        // bekapcsolva maradna, és a következő eredmény animációja (a helyes válasz) kimaradna
+        if (M.catchingUp && !pending && !M.behind()) {
+            M.catchingUp = false;
+        }
     };
     flash.external.ExternalInterface.addCallback('hfResume', null, function () {
         M.resume();

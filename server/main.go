@@ -78,6 +78,9 @@ func newServer(root, feedbackPath string) *server {
 		joins:        newLimiter(time.Minute, maxJoinsPerMinute),
 		calls:        newLimiter(10*time.Second, maxCallsPer10s),
 		feedback:     newLimiter(time.Minute, maxFeedbackPerMinute),
+		// a lista változatának számozása az indulás idejétől: az újraindult szerver ne higgye azt, hogy
+		// a kliensnél lévő régi lista az övé
+		hub: hub{ver: int(time.Now().Unix())},
 	}
 }
 
@@ -389,6 +392,15 @@ type tokenReq struct {
 	Token string `json:"token"`
 }
 
+// gameReq: egy játékhoz tartozó kérés. Game: hányadik játék a szobában (lobby.game); 0: a kliens nem küldte.
+type gameReq struct {
+	tokenReq
+	Game int `json:"game"`
+}
+
+// old: a kérés egy korábbi játékból jön (közben a szobában új kezdődött). A hívó tartja a zárat.
+func (q gameReq) old(l *lobby) bool { return q.Game != 0 && q.Game != l.game }
+
 // withSeat: megkeresi a szobát és a játékost, és zárolt szobával hívja f-et.
 func (s *server) withSeat(w http.ResponseWriter, r *http.Request, req *tokenReq, f func(l *lobby, seat int) error) {
 	l := s.lobby(req.Code)
@@ -450,14 +462,17 @@ func (s *server) handleStart(w http.ResponseWriter, r *http.Request) {
 // handleAgain: a játék végén "Vissza a váróba": a szoba újra várakozik, a főnök új játékot indíthat.
 // Akik a játék végén kiléptek vagy elmentek, kikerülnek. (A döntések az új indításig megmaradnak,
 // hogy egy lemaradt gép még befejezhesse a régi játékot.)
+//
+// Game: melyik játékból jön a kérés. Aki még a régi eredményablakot nézi, miközben a többiek már újat
+// kezdtek, ne állítsa le az újat (a kliens ilyenkor abba lép át: js/hf.js, backToRoom).
 func (s *server) handleAgain(w http.ResponseWriter, r *http.Request) {
-	var req tokenReq
+	var req gameReq
 	if err := readJSON(w, r, &req); err != nil {
 		writeErr(w, err)
 		return
 	}
-	s.withSeat(w, r, &req, func(l *lobby, seat int) error {
-		if !l.started {
+	s.withSeat(w, r, &req.tokenReq, func(l *lobby, seat int) error {
+		if !l.started || req.old(l) {
 			return nil
 		}
 		l.started = false
@@ -558,7 +573,7 @@ func (s *server) handleCats(w http.ResponseWriter, r *http.Request) {
 // listája mutatja, server/hub.go).
 func (s *server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		tokenReq
+		gameReq
 		progress
 	}
 	if err := readJSON(w, r, &req); err != nil {
@@ -567,7 +582,7 @@ func (s *server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	s.withSeat(w, r, &req.tokenReq, func(l *lobby, seat int) error {
 		switch {
-		case !l.started:
+		case !l.started || req.old(l):
 			return nil // közben véget ért (vissza a váróba)
 		case req.State < 0 || req.State > 20 || req.Round < 0 || req.Round > 99:
 			return apiError{http.StatusBadRequest, "Hibás kérés."}
@@ -748,7 +763,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		tokenReq
+		gameReq
 		K int             `json:"k"`
 		D json.RawMessage `json:"d"`
 	}
@@ -758,6 +773,8 @@ func (s *server) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	s.withSeat(w, r, &req.tokenReq, func(l *lobby, seat int) error {
 		switch {
+		case req.old(l):
+			return nil // egy lemaradt gép a régi játékból küldte: az újba nem kerülhet
 		case !l.started:
 			return apiError{http.StatusConflict, "A játék még nem indult el."}
 		case req.K < 0 || req.K >= maxDecKey || len(req.D) == 0 || len(req.D) > maxDecSize || req.D[0] != '{':

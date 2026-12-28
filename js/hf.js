@@ -316,12 +316,14 @@
     es: null,
     state: null,          // a szoba utolsó állapota
     decs: [],             // a játék döntései, sorrendben (kulcsonként egy)
+    oldDecs: [],          // az előző játékéi, ha a többiek már újat kezdtek, de ez a gép még azt játssza
     seenKeys: new Set(),
     events: [],           // a Flash következő hfNet('poll')-jának
     sendChain: Promise.resolve(),
     catsChain: Promise.resolve(),
     catsWant: null,       // a főnök elküldött témakör-választása, amíg a szoba állapotában meg nem jelenik
     inGame: false,
+    finished: false,      // a játék véget ért, az eredményablak látszik
     sawLobby: false,      // ebben a lapban láttuk a szobát indulás előtt (az indulás után rögtön játék)
     heard: 0,             // az eseményfolyam utolsó üzenetének ideje (a szerver 15 mp-enként pingel)
   };
@@ -451,6 +453,7 @@
     if (!me || me.left) { lost('Már nem vagy a szobában.'); return; }
     // új játék indult a szobában: a döntések elölről (a kulcsok újra 0-tól jönnek; server: handleStart)
     if (net.state && ev.game !== net.state.game) {
+      if (net.inGame && net.playing === net.state.game) net.oldDecs = net.decs;
       net.decs = [];
       net.seenKeys = new Set();
     }
@@ -463,6 +466,14 @@
     // kerül; aki később nyitja meg az oldalt, a szoba-ablakban választhat (Visszalépés / Kilépés)
     const playingHere = load('sessionStorage', playingKey) === s.code;
     if (ev.started && !net.inGame && (net.sawLobby || playingHere || net.rejoining)) startGame();
+    else joinNewGame();
+  }
+
+  // Aki még a régi játék eredményablakát nézi, amikor a főnök újat indít, ugyanúgy a játékba kerül,
+  // mint aki a váróban ül: különben a többiek minden lépésénél kivárnák az óráját.
+  function joinNewGame() {
+    const st = net.state;
+    if (net.inGame && net.finished && st && st.started && st.game !== net.playing) startGame();
   }
 
   function setSession(data) {
@@ -481,6 +492,7 @@
 
   function sendDecision(k, d) {
     const s = net.session;
+    const game = net.playing;       // a szerver egy régi játék lépését nem veszi be az újba
     if (!s) return;
     // sorban, egyenként, hogy a saját döntéseink sorrendje megmaradjon
     // Egy elveszett döntésre a játék örökké várna (a házigazda döntéseit senki más nem küldi el),
@@ -488,7 +500,7 @@
     // játék, nem vagy a szobában) nem ismételjük: az a többi döntést tartaná fel.
     net.sendChain = net.sendChain.then(async () => {
       for (let i = 0; net.session === s; i++) {
-        try { await api('send', { code: s.code, token: s.token, k: k, d: d }); return; } catch (e) {
+        try { await api('send', { code: s.code, token: s.token, game: game, k: k, d: d }); return; } catch (e) {
           if (e.status && e.status !== 429 && e.status < 500) return;
           await new Promise(r => setTimeout(r, Math.min(1000 * (i + 1), 5000)));
         }
@@ -561,7 +573,7 @@
           if (net.session) call(api('start', { code: net.session.code, token: net.session.token }));
           return true;
         case 'progress':      // a házigazda: hol tart a játék (a: game.state, b: kör), a Várók listájához
-          if (net.session) api('progress', { code: net.session.code, token: net.session.token, state: Number(a) || 0, round: Number(b) || 0 }).catch(() => {});
+          if (net.session) api('progress', { code: net.session.code, token: net.session.token, game: net.playing, state: Number(a) || 0, round: Number(b) || 0 }).catch(() => {});
           return true;
         case 'robot':         // a főnök robotot tesz az a. helyre (b: true), vagy kiveszi (b: false)
           if (net.session) call(api('robot', { code: net.session.code, token: net.session.token, seat: Number(a) || 0, add: !!b }));
@@ -576,8 +588,16 @@
         case 'again':         // a játék végén: vissza a szobába
           if (net.session) {
             const s = net.session;
-            api('again', { code: s.code, token: s.token }).then(backToRoom, e => emit({ type: 'error', msg: e.message }));
+            const game = net.playing;     // (a válaszig egy új játékba is átléphettünk: joinNewGame)
+            api('again', { code: s.code, token: s.token, game: game }).then(() => { if (net.playing === game) backToRoom(); },
+              e => emit({ type: 'error', msg: e.message }));
+          } else {
+            goHome();           // a szoba közben megszűnt
           }
+          return true;
+        case 'finished':      // az eredményablak megjelent (új lejátszó csak a Flash hívása után jöhet)
+          net.finished = true;
+          setTimeout(joinNewGame, 0);
           return true;
         case 'exit': {        // a játék végén: kilépés a szobából, a főoldalra (a kilépés megvárva)
           const s = net.session;
@@ -606,7 +626,7 @@
         case 'game':          // {seat, state}: indításkor
           return net.session ? { seat: net.session.seat, state: flashState(net.state) } : null;
         case 'decs':          // a döntések a-adiktól
-          return net.decs.slice(Number(a) || 0);
+          return (net.state && net.playing !== net.state.game ? net.oldDecs : net.decs).slice(Number(a) || 0);
         case 'send':          // döntés: k kulcs, b = {v: ..., ms: ...}
           sendDecision(Number(a), b);
           return true;
@@ -729,6 +749,7 @@
 
   function startGame() {
     net.inGame = true;
+    net.finished = false;
     net.playing = net.state ? net.state.game : 0;
     save('sessionStorage', playingKey, net.session.code);
     loadSwf({ invitation: '0', mp: '1', map: cleanMap(net.state && net.state.map) || 'HU', long: longVar(net.state && net.state.long),
@@ -792,7 +813,8 @@
 
   function goHome() {
     if (net.inGame) {
-      if (!window.confirm('A játék folytatódik, a helyeden addig robot játszik. A szoba kódjával (' +
+      // (ha a szoba közben megszűnt, nincs mihez visszalépni: kérdés nélkül a főoldalra)
+      if (net.session && !window.confirm('A játék folytatódik, a helyeden addig robot játszik. A szoba kódjával (' +
           net.session.code + ') a főoldalról bármikor visszaléphetsz. Kilépsz?')) return;
       save('sessionStorage', playingKey, null);   // a főoldal ne lépjen vissza magától
       disconnect();

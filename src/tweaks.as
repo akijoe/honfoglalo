@@ -561,8 +561,10 @@
     //   game_end       a játék vége
     // A megye kiszíneződésének és a bázis lehelyezésének hangja a végén már tartalmazza a pontszám
     // változásának hangját, ezért közvetlenül utánuk (a pontszám kb. 0,8 mp-cel később változik)
-    // a playerbox_scorechange nem szól külön. A game_end eleje a körváltás hangja, ezért az utolsó
-    // kör végén a turnwindow_roundchange nem szól (csak ha döntetlen miatt még egy tippkérdés jön).
+    // a playerbox_scorechange nem szól külön. A harcban igen: ott a kiszíneződés hangja a vesztes
+    // pontvesztése, a playerbox_scorechange a győztes pontszerzése. A game_end eleje a
+    // körváltás hangja, ezért az utolsó kör végén a turnwindow_roundchange nem szól (csak ha döntetlen
+    // miatt még egy tippkérdés jön).
     var fillTime = -100000;
     var lastRoundEnd = false;
     var cardsAppearing = false;
@@ -588,7 +590,7 @@
         if (n == 'map_territoryfill' || n == 'castle_appear') {
             fillTime = getTimer();
         }
-        if (n == 'playerbox_scorechange' && getTimer() - fillTime < 2500) {
+        if (n == 'playerbox_scorechange' && game.state != 4 && getTimer() - fillTime < 2500) {
             return null;
         }
         return n;
